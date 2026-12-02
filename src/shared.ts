@@ -1,7 +1,12 @@
 export { LogLevels, LogTypes } from "./constants";
 export { Consola } from "./consola";
+export { ReporterRegistry, matchesTagScope } from "./reporter-registry";
 
 export type * from "./types";
+export type {
+  ReporterRegistryEntry,
+  ReporterRegistrySnapshot,
+} from "./reporter-registry";
 export type { ConsolaInstance } from "./consola";
 export type { LogLevel, LogType } from "./constants";
 export type {

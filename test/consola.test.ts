@@ -58,6 +58,129 @@ describe("consola", () => {
   });
 });
 
+describe("tagged reporters", () => {
+  test("directs logs to the matching tag hierarchy", () => {
+    const allLogs: LogObject[] = [];
+    const auditLogs: LogObject[] = [];
+    const financeLogs: LogObject[] = [];
+
+    const consola = createConsola({
+      level: LogLevels.info,
+      reporters: [
+        {
+          log(logObj) {
+            allLogs.push(logObj);
+          },
+        },
+      ],
+    });
+
+    consola.addReporter({
+      tag: "audit",
+      log(logObj) {
+        auditLogs.push(logObj);
+      },
+    });
+    consola.addReporter("audit:finance", {
+      log(logObj) {
+        financeLogs.push(logObj);
+      },
+    });
+
+    consola.withTag("audit").info("audit");
+    consola.withTag("audit:finance").info("finance");
+    consola.withTag("auditor").info("auditor");
+
+    expect(allLogs.map(({ tag }) => tag)).toEqual([
+      "audit",
+      "audit:finance",
+      "auditor",
+    ]);
+    expect(auditLogs.map(({ tag }) => tag)).toEqual(["audit", "audit:finance"]);
+    expect(financeLogs.map(({ tag }) => tag)).toEqual(["audit:finance"]);
+  });
+
+  test("delivers a reporter only once when multiple scopes match", () => {
+    const logs: LogObject[] = [];
+    const reporter: ConsolaReporter = {
+      log(logObj) {
+        logs.push(logObj);
+      },
+    };
+    const consola = createConsola({
+      level: LogLevels.info,
+      reporters: [],
+    });
+
+    consola.addReporter(reporter, "audit");
+    consola.addReporter(reporter, ["audit", "audit:finance"]);
+    consola.withTag("audit:finance").info("finance");
+
+    expect(logs).toHaveLength(1);
+  });
+
+  test("applies additions and removals to the next message", () => {
+    const existingLogs: string[] = [];
+    const lateLogs: string[] = [];
+
+    const consola = createConsola({
+      level: LogLevels.info,
+      reporters: [],
+    });
+    const lateReporter: ConsolaReporter = {
+      log(logObj) {
+        lateLogs.push(logObj.args[0]);
+      },
+    };
+    const existingReporter: ConsolaReporter = {
+      log(logObj) {
+        existingLogs.push(logObj.args[0]);
+      },
+    };
+    const changingReporter: ConsolaReporter = {
+      log() {
+        consola.addReporter(lateReporter, "audit");
+        consola.removeReporter(existingReporter, "audit");
+      },
+    };
+
+    consola.addReporter(changingReporter, "audit");
+    consola.addReporter(existingReporter, "audit");
+    consola.withTag("audit").info("first");
+    consola.withTag("audit").info("second");
+
+    expect(existingLogs).toEqual(["first"]);
+    expect(lateLogs).toEqual(["second"]);
+  });
+
+  test("shares one registry across derived instances", () => {
+    const logs: string[] = [];
+    const reporter: ConsolaReporter = {
+      log(logObj) {
+        logs.push(logObj.tag);
+      },
+    };
+    const consola = createConsola({
+      level: LogLevels.info,
+      reporters: [],
+    });
+    const audit = consola.withTag("audit");
+    const finance = consola.withTag("audit:finance");
+
+    audit.addReporter(reporter);
+    finance.info("from finance");
+    consola.withTag("audit").info("from audit");
+    consola.withTag("other").info("from other");
+
+    expect(logs).toEqual(["audit:finance", "audit"]);
+
+    consola.removeReporter(reporter);
+    consola.withTag("audit").info("after removal");
+
+    expect(logs).toEqual(["audit:finance", "audit"]);
+  });
+});
+
 function wait(delay) {
   return new Promise((resolve) => {
     setTimeout(resolve, delay);

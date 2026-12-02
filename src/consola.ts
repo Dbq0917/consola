@@ -1,8 +1,16 @@
 import { defu } from "defu";
 import { LogTypes, LogType, LogLevel } from "./constants";
 import { isLogObj } from "./utils/log";
+import {
+  REPORTER_REGISTRY,
+  ReporterRegistry,
+  matchesTagScope,
+} from "./reporter-registry";
 import type {
   ConsolaReporter,
+  ConsolaReporterInput,
+  ConsolaReporterOptions,
+  ConsolaReporterTag,
   InputLogObject,
   LogObject,
   ConsolaOptions,
@@ -21,6 +29,8 @@ const queue: any[] = [];
 export class Consola {
   options: ConsolaOptions;
 
+  _reporterRegistry: ReporterRegistry;
+
   _lastLog: {
     serialized?: string;
     object?: LogObject;
@@ -37,6 +47,12 @@ export class Consola {
    * @param {Partial<ConsolaOptions>} [options={}] - Configuration options for the Consola instance.
    */
   constructor(options: Partial<ConsolaOptions> = {}) {
+    const reporterRegistry =
+      (options as { [REPORTER_REGISTRY]?: ReporterRegistry })[
+        REPORTER_REGISTRY
+      ] ||
+      new ReporterRegistry((options.reporters || []) as ConsolaReporterInput[]);
+
     // Options
     const types = options.types || LogTypes;
     this.options = defu(
@@ -44,7 +60,7 @@ export class Consola {
         ...options,
         defaults: { ...options.defaults },
         level: _normalizeLogLevel(options.level, types),
-        reporters: [...(options.reporters || [])],
+        reporters: reporterRegistry.reporters,
       },
       <Partial<ConsolaOptions>>{
         types: LogTypes,
@@ -57,6 +73,17 @@ export class Consola {
         },
       },
     );
+
+    // The registry owns the backing array. Keeping this assignment after defu
+    // ensures derived instances share one table instead of receiving a copy.
+    this.options.reporters = reporterRegistry.reporters;
+    this._reporterRegistry = reporterRegistry;
+    Object.defineProperty(this.options, REPORTER_REGISTRY, {
+      value: reporterRegistry,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
 
     // Create logger functions for current instance
     for (const type in types) {
@@ -129,10 +156,20 @@ export class Consola {
    * @returns {ConsolaInstance} A new Consola instance. See {@link ConsolaInstance}.
    */
   create(options: Partial<ConsolaOptions>): ConsolaInstance {
-    const instance = new Consola({
+    const nextOptions: Partial<ConsolaOptions> = {
       ...this.options,
       ...options,
-    }) as ConsolaInstance;
+    };
+
+    // Unless the caller explicitly supplies a new reporter list, derived
+    // instances share the parent registry rather than a copy of it.
+    if (!options.reporters || options.reporters === this.options.reporters) {
+      (nextOptions as { [REPORTER_REGISTRY]?: ReporterRegistry })[
+        REPORTER_REGISTRY
+      ] = this._reporterRegistry;
+    }
+
+    const instance = new Consola(nextOptions) as ConsolaInstance;
 
     if (this._mockFn) {
       instance.mockTypes(this._mockFn);
@@ -149,7 +186,6 @@ export class Consola {
    */
   withDefaults(defaults: InputLogObject): ConsolaInstance {
     return this.create({
-      ...this.options,
       defaults: {
         ...this.options.defaults,
         ...defaults,
@@ -178,8 +214,42 @@ export class Consola {
    * @param {ConsolaReporter} reporter - The reporter to add. See {@link ConsolaReporter}.
    * @returns {Consola} The current Consola instance.
    */
-  addReporter(reporter: ConsolaReporter) {
-    this.options.reporters.push(reporter);
+  addReporter(
+    reporter: ConsolaReporterInput,
+    options?: ConsolaReporterOptions | ConsolaReporterTag,
+  ): this;
+  addReporter(tag: ConsolaReporterTag, reporter: ConsolaReporterInput): this;
+  addReporter(
+    reporterOrTag: ConsolaReporterInput | ConsolaReporterTag,
+    optionsOrReporter?:
+      | ConsolaReporterOptions
+      | ConsolaReporterInput
+      | ConsolaReporterTag,
+  ): this {
+    let input: ConsolaReporterInput;
+    let options: ConsolaReporterOptions | ConsolaReporterTag | undefined;
+
+    if (_isReporterTag(reporterOrTag) && optionsOrReporter !== undefined) {
+      input = optionsOrReporter as ConsolaReporterInput;
+      options = reporterOrTag;
+    } else {
+      input = reporterOrTag as ConsolaReporterInput;
+      options = optionsOrReporter as
+        | ConsolaReporterOptions
+        | ConsolaReporterTag
+        | undefined;
+    }
+
+    // Adding a reporter from a tagged instance scopes it to that instance's
+    // tag unless the reporter (or the caller) already supplied a scope.
+    if (options === undefined && !_hasReporterTag(input)) {
+      const tag = this.options.defaults.tag;
+      if (tag) {
+        options = { tag };
+      }
+    }
+
+    this._reporterRegistry.add(input, options);
     return this;
   }
 
@@ -190,14 +260,53 @@ export class Consola {
    * @param {ConsolaReporter} reporter - The reporter to remove. See {@link ConsolaReporter}.
    * @returns {Consola} The current Consola instance.
    */
-  removeReporter(reporter: ConsolaReporter) {
+  removeReporter(
+    reporter?: ConsolaReporterInput,
+    options?: ConsolaReporterOptions | ConsolaReporterTag,
+  ): this | ConsolaReporter[];
+  removeReporter(
+    tag: ConsolaReporterTag,
+    reporter: ConsolaReporterInput,
+  ): this | ConsolaReporter[];
+  removeReporter(
+    reporterOrTag?: ConsolaReporterInput | ConsolaReporterTag,
+    optionsOrReporter?:
+      | ConsolaReporterOptions
+      | ConsolaReporterInput
+      | ConsolaReporterTag,
+  ): this | ConsolaReporter[] {
+    let reporter: ConsolaReporterInput | undefined;
+    let options: ConsolaReporterOptions | ConsolaReporterTag | undefined;
+
+    if (_isReporterTag(reporterOrTag) && optionsOrReporter !== undefined) {
+      reporter = optionsOrReporter as ConsolaReporterInput;
+      options = reporterOrTag;
+    } else {
+      reporter = reporterOrTag as ConsolaReporterInput | undefined;
+      options = optionsOrReporter as
+        | ConsolaReporterOptions
+        | ConsolaReporterTag
+        | undefined;
+    }
+
     if (reporter) {
-      const i = this.options.reporters.indexOf(reporter);
-      if (i !== -1) {
-        return this.options.reporters.splice(i, 1);
+      let target: ConsolaReporter;
+      if (_isReporter(reporter)) {
+        target = reporter;
+      } else if (_isReporterTuple(reporter)) {
+        target = reporter[0];
+        options = options ?? reporter[1];
+      } else {
+        target = reporter.reporter;
+        options = options ?? reporter;
+      }
+
+      const removed = this._reporterRegistry.remove(target, options);
+      if (removed.length > 0) {
+        return removed.map((entry) => entry.reporter);
       }
     } else {
-      this.options.reporters.splice(0);
+      this._reporterRegistry.clear();
     }
     return this;
   }
@@ -208,8 +317,11 @@ export class Consola {
    * @param {ConsolaReporter[]} reporters - The new reporters to set. See {@link ConsolaReporter}.
    * @returns {Consola} The current Consola instance.
    */
-  setReporters(reporters: ConsolaReporter[]) {
-    this.options.reporters = Array.isArray(reporters) ? reporters : [reporters];
+  setReporters(reporters: ConsolaReporterInput | ConsolaReporterInput[]) {
+    const input = _isReporterList(reporters)
+      ? reporters
+      : [reporters as ConsolaReporterInput];
+    this._reporterRegistry.replace(input);
     return this;
   }
 
@@ -449,12 +561,90 @@ export class Consola {
   }
 
   _log(logObj: LogObject) {
-    for (const reporter of this.options.reporters) {
-      reporter.log(logObj, {
+    // Take one snapshot before matching. Registrations made by a reporter
+    // while this message is in flight only apply to the next message, and a
+    // reporter registered under several matching scopes is still called once.
+    const snapshot = this._reporterRegistry.snapshot();
+    const delivered = new Set<ConsolaReporter>();
+    for (const entry of snapshot.entries) {
+      if (delivered.has(entry.reporter)) {
+        continue;
+      }
+      if (!matchesTagScope(logObj.tag, entry.tags)) {
+        continue;
+      }
+      delivered.add(entry.reporter);
+      entry.reporter.log(logObj, {
         options: this.options,
       });
     }
   }
+}
+
+function _isReporter(input: unknown): input is ConsolaReporter {
+  return (
+    typeof input === "object" &&
+    input !== null &&
+    typeof (input as ConsolaReporter).log === "function"
+  );
+}
+
+function _isReporterTag(input: unknown): input is ConsolaReporterTag {
+  return (
+    typeof input === "string" ||
+    (Array.isArray(input) && input.every((item) => typeof item === "string"))
+  );
+}
+
+function _hasReporterTag(input: ConsolaReporterInput): boolean {
+  if (_isReporterTuple(input)) {
+    return true;
+  }
+  if (_isReporter(input)) {
+    return (
+      input.tag !== undefined ||
+      input.tags !== undefined ||
+      input.scope !== undefined
+    );
+  }
+  return (
+    input.tag !== undefined ||
+    input.tags !== undefined ||
+    input.scope !== undefined
+  );
+}
+
+function _isReporterList(
+  reporters: ConsolaReporterInput | ConsolaReporterInput[],
+): reporters is ConsolaReporterInput[] {
+  return Array.isArray(reporters) && !_isReporterTuple(reporters as unknown);
+}
+
+function _isReporterTuple(
+  input: unknown,
+): input is readonly [
+  ConsolaReporter,
+  ConsolaReporterTag | ConsolaReporterOptions,
+] {
+  return (
+    Array.isArray(input) &&
+    input.length === 2 &&
+    _isReporter(input[0]) &&
+    (_isReporterTag(input[1]) || _isReporterOptions(input[1]))
+  );
+}
+
+function _isReporterOptions(input: unknown): input is ConsolaReporterOptions {
+  return (
+    typeof input === "object" &&
+    input !== null &&
+    !Array.isArray(input) &&
+    !_isReporter(input) &&
+    ("tag" in input ||
+      "tags" in input ||
+      "scope" in input ||
+      "version" in input)
+  );
 }
 
 function _normalizeLogLevel(

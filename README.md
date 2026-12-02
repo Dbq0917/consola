@@ -96,11 +96,22 @@ If prompt is canceled by user (with Ctrol+C), default value will be resolved by 
 
 See [examples/prompt.ts](./examples/prompt.ts) for usage examples.
 
-#### `addReporter(reporter)`
+#### `addReporter(reporter, tag?)`
 
 - Aliases: `add`
 
-Register a custom reporter instance.
+Register a custom reporter instance. An optional tag (or array of tags) restricts the reporter to that part of the tag hierarchy. `audit` receives `audit` and `audit:finance`, but not `auditor`. Reporters without a tag scope keep receiving every log.
+
+The tag can also be declared on the reporter itself:
+
+```ts
+consola.addReporter({
+  tag: "audit",
+  log(logObj) {
+    auditFile.write(logObj);
+  },
+});
+```
 
 #### `removeReporter(reporter?)`
 
@@ -126,7 +137,7 @@ Create a new `Consola` instance with provided defaults
 
 - Aliases: `withScope`
 
-Create a new `Consola` instance with that tag.
+Create a new `Consola` instance with that tag. Derived instances share the same reporter registry, so reporters added or removed on one derived instance are visible from the others.
 
 #### `wrapConsole()` `restoreConsole()`
 
