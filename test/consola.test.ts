@@ -58,6 +58,63 @@ describe("consola", () => {
   });
 });
 
+describe("pause/resume", () => {
+  test("isolates paused instances and replays queued logs in order", () => {
+    const auditLogs: LogObject[] = [];
+    const businessLogs: LogObject[] = [];
+
+    const audit = createConsola({
+      level: LogLevels.info,
+      reporters: [
+        {
+          log(logObj) {
+            auditLogs.push(logObj);
+          },
+        },
+      ],
+    });
+    const business = createConsola({
+      level: LogLevels.info,
+      reporters: [
+        {
+          log(logObj) {
+            businessLogs.push(logObj);
+          },
+        },
+      ],
+    });
+
+    audit.pause();
+    audit.info("audit-1");
+    business.warn("business-1");
+    audit.info("audit-2");
+    business.warn("business-2");
+
+    expect(auditLogs).toEqual([]);
+    expect(businessLogs.map(({ args }) => args[0])).toEqual([
+      "business-1",
+      "business-2",
+    ]);
+
+    audit.resume();
+
+    expect(auditLogs.map(({ args }) => args[0])).toEqual([
+      "audit-1",
+      "audit-2",
+    ]);
+    expect(businessLogs.map(({ args }) => args[0])).toEqual([
+      "business-1",
+      "business-2",
+    ]);
+
+    audit.resume();
+    expect(auditLogs.map(({ args }) => args[0])).toEqual([
+      "audit-1",
+      "audit-2",
+    ]);
+  });
+});
+
 function wait(delay) {
   return new Promise((resolve) => {
     setTimeout(resolve, delay);

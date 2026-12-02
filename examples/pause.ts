@@ -11,6 +11,6 @@ c1.log("C1 is ready");
 c2.log("C2 is ready");
 
 setTimeout(() => {
-  consola.resume();
+  c2.resume();
   consola.log("Yo!");
 }, 1000);

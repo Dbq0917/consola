@@ -9,9 +9,6 @@ import type {
 } from "./types";
 import type { PromptOptions } from "./prompt";
 
-let paused = false;
-const queue: any[] = [];
-
 /**
  * Consola class for logging management with support for pause/resume, mocking and customisable reporting.
  * Provides flexible logging capabilities including level-based logging, custom reporters and integration options.
@@ -30,6 +27,10 @@ export class Consola {
   };
 
   _mockFn?: ConsolaOptions["mockFn"];
+
+  _paused = false;
+
+  _queue: [defaults: InputLogObject, args: any[], isRaw?: boolean][] = [];
 
   /**
    * Creates an instance of Consola with specified options or defaults.
@@ -299,19 +300,19 @@ export class Consola {
    * Pauses logging, queues incoming logs until resumed.
    */
   pauseLogs() {
-    paused = true;
+    this._paused = true;
   }
 
   /**
    * Resumes logging, processing any queued logs.
    */
   resumeLogs() {
-    paused = false;
+    this._paused = false;
 
     // Process queue
-    const _queue = queue.splice(0);
+    const _queue = this._queue.splice(0);
     for (const item of _queue) {
-      item[0]._logFn(item[1], item[2]);
+      this._logFn(item[0], item[1], item[2]);
     }
   }
 
@@ -342,8 +343,8 @@ export class Consola {
 
   _wrapLogFn(defaults: InputLogObject, isRaw?: boolean) {
     return (...args: any[]) => {
-      if (paused) {
-        queue.push([this, defaults, args, isRaw]);
+      if (this._paused) {
+        this._queue.push([defaults, args, isRaw]);
         return;
       }
       return this._logFn(defaults, args, isRaw);
